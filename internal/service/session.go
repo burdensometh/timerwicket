@@ -1,0 +1,225 @@
+package service
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"timerwicket/internal/dispatch"
+	"timerwicket/internal/timing"
+)
+
+type session struct {
+	server     *Server
+	id         uint64
+	role       Role
+	conn       *net.UnixConn
+	opened     timing.Tick
+	ctx        context.Context
+	cancel     context.CancelFunc
+	reader     *bufio.Reader
+	out        chan Response
+	writerDone chan struct{}
+	finish     sync.WaitGroup
+
+	mu      sync.Mutex
+	pending map[uint64]struct{}
+	owner   string
+	read    atomic.Uint64
+	sent    atomic.Uint64
+}
+
+func newSession(server *Server, conn *net.UnixConn, role Role, id uint64) *session {
+	ctx, cancel := context.WithCancel(server.ctx)
+	return &session{
+		server: server, id: id, role: role, conn: conn,
+		ctx: ctx, cancel: cancel, opened: server.clock.Now(),
+		reader: bufio.NewReaderSize(conn, MaxRequestBytes), out: make(chan Response, MaxPending),
+		writerDone: make(chan struct{}), pending: make(map[uint64]struct{}),
+	}
+}
+
+func (s *session) run() {
+	go s.write()
+	s.receive()
+	s.stop()
+	s.finish.Wait()
+	<-s.writerDone
+}
+
+func (s *session) stop() {
+	s.cancel()
+	_ = s.conn.Close()
+}
+
+func (s *session) stats() Connection {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return Connection{
+		ID: s.id, Role: s.role, Owner: s.owner, Opened: s.opened,
+		Received: s.read.Load(), Sent: s.sent.Load(), Pending: len(s.pending), Buffered: len(s.out),
+	}
+}
+
+func (s *session) receive() {
+	for s.ctx.Err() == nil {
+		frame, err := readFrame(s.reader)
+		if err != nil {
+			if !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
+				s.server.malformed.Add(1)
+			}
+			return
+		}
+		s.read.Add(1)
+		request, err := parseRequest(frame)
+		if err != nil {
+			s.server.malformed.Add(1)
+			if request.ID == 0 {
+				// Without a trustworthy response key the stream cannot be continued.
+				return
+			}
+			s.queue(rejected(request.ID, "invalid", err))
+			continue
+		}
+		ok, duplicated := s.acquire(request.ID)
+		if duplicated {
+			// The same response ID cannot represent two live requests.
+			s.server.malformed.Add(1)
+			return
+		}
+		if !ok {
+			if !s.queue(rejected(request.ID, "session_busy", errors.New("too many outstanding requests"))) {
+				return
+			}
+			continue
+		}
+		if request.Op == "wait" || request.Op == "watch_events" {
+			s.finish.Add(1)
+			go func(r Request, owner string) {
+				defer s.finish.Done()
+				s.dispatch(r, owner)
+			}(request, s.identity())
+			continue
+		}
+		s.dispatch(request, s.identity())
+	}
+}
+
+func (s *session) acquire(id uint64) (bool, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.pending[id]; exists {
+		return false, true
+	}
+	if len(s.pending) >= MaxPending {
+		return false, false
+	}
+	s.pending[id] = struct{}{}
+	return true, false
+}
+
+func (s *session) release(id uint64) {
+	s.mu.Lock()
+	delete(s.pending, id)
+	s.mu.Unlock()
+}
+
+func (s *session) identity() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.owner
+}
+
+func (s *session) queue(response Response) bool {
+	select {
+	case <-s.ctx.Done():
+		return false
+	default:
+	}
+	select {
+	case s.out <- response:
+		return true
+	default:
+		s.server.writeFailures.Add(1)
+		s.stop()
+		return false
+	}
+}
+
+func (s *session) write() {
+	defer close(s.writerDone)
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case response := <-s.out:
+			frame, err := jsonLine(response, MaxResponseBytes)
+			if err != nil {
+				frame, _ = jsonLine(rejected(response.ID, "response_size", err), MaxResponseBytes)
+			}
+			if err := s.conn.SetWriteDeadline(time.Now().Add(WriterTimeout)); err != nil {
+				s.stop()
+				return
+			}
+			if _, err := s.conn.Write(frame); err != nil {
+				s.server.writeFailures.Add(1)
+				s.stop()
+				return
+			}
+			s.sent.Add(1)
+			s.server.completed.Add(1)
+			s.release(response.ID)
+		}
+	}
+}
+
+func rejected(id uint64, code string, err error) Response {
+	return Response{ID: id, Error: &Problem{Code: code, Message: err.Error()}}
+}
+
+func (s *session) dispatch(request Request, owner string) {
+	reply, err := s.execute(request, owner)
+	if err != nil {
+		var typed *Problem
+		if errors.As(err, &typed) {
+			s.queue(Response{ID: request.ID, Error: typed})
+		} else {
+			s.queue(rejected(request.ID, dispatch.ErrorKind(err), err))
+		}
+		return
+	}
+	s.queue(Response{ID: request.ID, Value: reply})
+}
+
+type Hello struct {
+	PID        int            `json:"pid"`
+	Connection uint64         `json:"connection"`
+	Role       Role           `json:"role"`
+	Owner      string         `json:"owner,omitempty"`
+	Clock      timing.Reading `json:"clock"`
+}
+
+func (s *session) hello(request Request) (Hello, error) {
+	var args struct {
+		Owner string `json:"owner"`
+	}
+	if err := request.Decode(&args); err != nil {
+		return Hello{}, err
+	}
+	if !dispatch.ValidOwner(args.Owner) {
+		return Hello{}, errors.New("hello requires a lowercase client identity")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.owner != "" && s.owner != args.Owner {
+		return Hello{}, &Problem{Code: "conflict", Message: "connection already has a different client identity"}
+	}
+	s.owner = args.Owner
+	return Hello{PID: os.Getpid(), Connection: s.id, Owner: s.owner, Role: s.role, Clock: s.server.clock.Read()}, nil
+}
