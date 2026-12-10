@@ -56,6 +56,38 @@ Pass `gate` and `gate_phase` with a work request to use an operator-controlled g
 | `sample`, `samples`, `compare_samples` | Live Linux process data, retained observations, and exact counter deltas using sequence endpoints. |
 | `latencies`, `connections` | Fixed bucket elapsed-time distributions and current connection pressure. |
 | `arm_gate`, `release_gate`, `forget_gate`, `gates` | Named controlled pauses with `hold_ms` on arm. Awaiting work continues on release or loses its authorization if canceled. |
+| `start_trial`, `stop_trial`, `confirm_trial` | Timed, fenced policy trials on the monotonic process clock. |
+| `trials`, `inspect_trial` | Retained trial pages or one trial with its per-field reversion report. |
+
+### Timed policy trials
+
+A trial applies a policy patch immediately and schedules an automatic reversion
+after `duration_ms` of monotonic process time. The wall projection never affects
+the deadline: `set_wall` changes only the displayed clock. At most one trial is
+active at a time, and starting one requires the current `expected_generation`.
+
+Reversion is decided per field with generation fencing, never by comparing
+values. Each changed field remembers the revision generation that last wrote
+it. When the trial expires, or an operator calls `stop_trial`, a field is
+restored to its pre-trial baseline only when the trial's revision is still its
+latest writer. Fields another operator changed while the trial ran are left
+untouched, even if the later value happens to equal the trial value. Every
+reversion is itself a new policy revision, so the policy history stays linear.
+
+`confirm_trial` keeps the trial settings and cancels the pending alarm. A trial
+that already expired, was stopped, or was confirmed rejects every further
+lifecycle action, so a stale or overdue timer can never undo a later operator
+decision. Trials change routing and capacity only; existing connections and
+in-flight work keep running, with queued jobs remapped and running jobs keeping
+the lane where they started.
+
+```sh
+/tmp/timerwicket trial -socket "$run/control" -action start -duration-ms 900 \
+  -reason "duty observation" \
+  -json '{"expected_generation":1,"routes":{"background":"high"}}'
+/tmp/timerwicket trial -socket "$run/control" -action list
+/tmp/timerwicket trial -socket "$run/control" -action confirm -trial-id 1 -reason "adopt"
+```
 
 ```sh
 /tmp/timerwicket call -socket "$run/control" -op apply \

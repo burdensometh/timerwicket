@@ -74,6 +74,8 @@ func (s *Supervisor) Rollback(expected, target uint64, reason string) (PolicyRes
 func (s *Supervisor) afterPolicyLocked(revision policy.Revision, changes []policy.Change) PolicyResult {
 	var remapped int
 	if len(changes) != 0 {
+		s.initFieldGenerationsLocked()
+		s.notePolicyChangeLocked(changes, revision.Generation)
 		s.events.Append(observe.Event{
 			Type: "policy_applied", Time: revision.Changed,
 			Revision: revision.Generation, Detail: revision.Reason,
@@ -178,6 +180,10 @@ func (s *Supervisor) Overview() Overview {
 			state.OldestQueued = first.Value.(*job).queuedAt
 		}
 		result.Lanes[lane] = state
+	}
+	if s.activeTrial != nil {
+		active := s.activeTrial.view()
+		result.ActiveTrial = &active
 	}
 	return result
 }

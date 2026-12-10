@@ -24,6 +24,7 @@ const usage = `timerwicket <command> [options]
   exercise        run a mixed synthetic workload on persistent connections
   capture         collect a live observation window
   ledger          inspect active request deadlines
+  trial           start, confirm, stop, or inspect timed policy trials
   trace           inspect the physical worker journal of an existing run
   defaults        print a complete default policy file
 `
@@ -61,6 +62,8 @@ func execute(ctx context.Context, args []string, out, errs io.Writer) error {
 		return capture(ctx, args[1:], out, errs)
 	case "ledger":
 		return deadlineLedger(ctx, args[1:], out, errs)
+	case "trial":
+		return trialCommand(ctx, args[1:], out, errs)
 	case "trace":
 		return trace(args[1:], out, errs)
 	case "defaults":

@@ -87,6 +87,11 @@ func (s *Supervisor) processDueLocked(now timing.Tick) {
 		if !found {
 			return
 		}
+		switch alarm.Ticket.Kind {
+		case timing.TrialExpiry:
+			s.trialExpiryLocked(alarm.Ticket.Job, now)
+			continue
+		}
 		j := s.jobs[alarm.Ticket.Job]
 		if j == nil {
 			continue

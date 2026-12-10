@@ -11,6 +11,7 @@ const (
 	Deadline TimerKind = iota + 1
 	Retry
 	Forget
+	TrialExpiry
 )
 
 type Ticket struct {

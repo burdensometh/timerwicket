@@ -41,6 +41,12 @@ type Supervisor struct {
 	queueOrder   uint64
 	stop         bool
 	counters     Counters
+
+	trialSequence   uint64
+	trials          map[uint64]*trial
+	trialOrder      []uint64
+	activeTrial     *trial
+	fieldGeneration map[string]uint64
 }
 
 func New(clock *timing.Clock, config policy.Config, workdir string, events *observe.Ring) (*Supervisor, error) {
@@ -55,6 +61,7 @@ func New(clock *timing.Clock, config policy.Config, workdir string, events *obse
 		perOwner: make(map[string]int), queues: make(map[policy.Lane]*list.List),
 		byLane: make(map[policy.Lane]int), history: list.New(),
 		counters: Counters{Terminal: make(map[Status]uint64)},
+		trials:   make(map[uint64]*trial),
 	}
 	for _, lane := range policy.Lanes() {
 		s.queues[lane] = list.New()

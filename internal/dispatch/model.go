@@ -223,4 +223,5 @@ type Overview struct {
 	Counters       Counters                 `json:"counters"`
 	EffectsWritten int                      `json:"effects_written"`
 	TraceFailures  uint64                   `json:"trace_failures"`
+	ActiveTrial    *TrialView               `json:"active_trial,omitempty"`
 }

@@ -163,6 +163,8 @@ func (s *session) executeControl(request Request) (any, error) {
 		}{revisions, lost}, err
 	case "set_wall", "clock_history":
 		return s.clockOperation(request)
+	case "start_trial", "stop_trial", "confirm_trial", "trials", "inspect_trial":
+		return s.trialOperation(request)
 	case "transition", "arm_gate", "release_gate", "forget_gate", "gates":
 		return s.liveOperation(request)
 	case "events", "watch_events":
