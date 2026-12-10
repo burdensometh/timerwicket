@@ -132,6 +132,7 @@ type job struct {
 	queuedAt   timing.Tick
 	wake       chan struct{}
 	cancel     context.CancelFunc
+	gate       work.GateSet
 }
 
 func (j *job) snapshot() View {

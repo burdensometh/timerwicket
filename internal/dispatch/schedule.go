@@ -184,11 +184,11 @@ func (s *Supervisor) launchLocked(j *job, now timing.Tick) {
 	s.latencies.Queue(identity.Lane, time.Duration(now-j.queuedAt))
 	s.eventLocked(j, "launched", "", "")
 	s.workers.Add(1)
-	go func(spec work.Spec) {
+	go func(spec work.Spec, gates work.GateSet) {
 		defer s.workers.Done()
-		result := s.executor.Run(ctx, identity, spec, s.commitEffect)
+		result := s.executor.Run(ctx, identity, spec, gates, s.commitEffect)
 		s.complete(identity, result)
-	}(j.request.Work)
+	}(j.request.Work, j.gate)
 }
 
 func (s *Supervisor) commitEffect(identity work.Identity, name string, apply func() error) error {
