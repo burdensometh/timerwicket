@@ -113,6 +113,30 @@ def exercise(binary, root):
             assert b.call("status", job=slow["id"])["deadline_tick_ns"] == slow["deadline_tick_ns"]
             b.call("cancel", job=slow["id"])
 
+            ops.call("arm_gate", name="smoke-hold", hold_ms=4000)
+            stuck = submit(a, "standard", "stuck", 3000, "publish", True,
+                           input="smoke withdrawal", gate="smoke-hold",
+                           gate_phase="before_effect")["job"]
+            stuck_wait = a.send("wait", job=stuck["id"], wait_ms=3000)
+            stop = time.monotonic() + 5
+            while not any(gate["name"] == "smoke-hold" and gate["waiting"] == 1
+                          for gate in ops.call("gates")):
+                assert time.monotonic() < stop, "worker did not reach the gate"
+                time.sleep(0.01)
+            pulled = ops.call("withdraw_attempt", job=stuck["id"], attempt=1)
+            assert pulled["withdrawn"] and pulled["job"]["status"] == "backoff"
+            assert pulled["job"]["attempts"][0]["withdrawn"]
+            assert not ops.call("withdraw_attempt", job=stuck["id"], attempt=1)["withdrawn"]
+            ops.call("release_gate", name="smoke-hold")
+            reply = a.receive()
+            assert reply["id"] == stuck_wait and "error" not in reply, reply
+            final = reply["value"]
+            assert final["status"] == "succeeded" and len(final["attempts"]) == 2
+            assert final["attempts"][0]["withdrawn"]
+            assert final["attempts"][0]["result"]["code"] == "interrupted"
+            stuck_file = workdir / "effects" / f"job-{stuck['id']:020d}.txt"
+            assert stuck_file.read_bytes() == b"smoke withdrawal"
+
             after = ops.call("sample")
             assert before["process"]["start_ticks"] == after["process"]["start_ticks"] > 0
             assert after["process"]["pid"] == process.pid

@@ -39,6 +39,8 @@ The request deadline is frozen at admission in elapsed process nanoseconds. Chan
 
 The window for new execution is half-open. A new attempt or effect requires time strictly before the deadline. If the chosen operation fails temporarily on its first attempt, a job that opted in can try exactly once more. Its original backoff and minimum launch budget govern the retry, and it keeps the original deadline. Current routing and capacity determine where the retry waits and runs. The new occupant and an earlier attempt have distinct attempt numbers. `attempts.jsonl` records physical work independently of socket replies.
 
+An operator can withdraw one in-flight attempt that is stuck before its commit decision with `withdraw_attempt`. The attempt's commit permit is revoked: even if the old worker recovers, it cannot write an effect, and its staged file is discarded. The job keeps its identity, token, waiting clients, and frozen deadline. When the job's retry opt-in is still unused, the withdrawal schedules that single replacement attempt under the original backoff and minimum launch budget; otherwise the job ends with a truthful failure. An attempt that already passed the commit decision is never replaced. Naming a non-current attempt is an inert no-op, so a duplicate or late withdrawal cannot touch the replacement. The withdrawn attempt is flagged `withdrawn` in job views, and its worker keeps its lane and worker slots until it physically exits.
+
 Pass `gate` and `gate_phase` with a work request to use an operator-controlled gate. Gate phases are `before_effect` for published files and `before_result` for any operation. The latter phase can deliberately hold a result after a file already exists. Gate inspection reports arrivals and active waiters.
 
 ### Live control operations
@@ -51,6 +53,7 @@ Pass `gate` and `gate_phase` with a work request to use an operator-controlled g
 | `set_wall`, `clock_history` | Set a signed `offset_ms` with a reason, or page retained clock epochs. The host clock is untouched. |
 | `transition` | One object with `policy` (same as apply) and `wall` (offset, `expected_epoch`, and reason). |
 | `overview`, `jobs`, `inspect_job` | Scheduler counters or individual receipts across client identities. |
+| `withdraw_attempt` | `job` and `attempt`. Withdraws one in-flight pre-commit attempt and swaps in the job's single retry. Returns the job view and `withdrawn`. |
 | `deadline_ledger` | Active jobs ordered by deadline. Supports channel, lane, state, horizon, and an optional live page cursor. |
 | `events`, `watch_events` | Bounded event pages with an `after` cursor, optional filters, and optional `wait_ms` for watch. |
 | `sample`, `samples`, `compare_samples` | Live Linux process data, retained observations, and exact counter deltas using sequence endpoints. |

@@ -115,7 +115,7 @@ func (s *Supervisor) Close() error {
 			}
 			attempt := j.activeAttempt()
 			if attempt != nil && attempt.Effect != "" {
-				j.cancel()
+				j.cancelAll()
 				continue
 			}
 			s.finalizeLocked(j, Canceled, now, "service shutdown")
@@ -179,6 +179,7 @@ func (s *Supervisor) Submit(owner string, input Request) (View, bool, error) {
 	j := &job{
 		owner: owner, request: input, retry: cfg.Retry,
 		retention: time.Duration(cfg.Admission.RetainMS) * time.Millisecond, wake: make(chan struct{}),
+		running: make(map[uint32]context.CancelFunc),
 		view: View{
 			ID: s.sequence, Token: input.Token, Operation: input.Work.Operation, Channel: input.Channel,
 			Lane: lane, Acceptance: accepted, Deadline: accepted.Tick.Add(lifetime),

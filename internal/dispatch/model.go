@@ -92,6 +92,7 @@ type Attempt struct {
 	Generation uint64       `json:"policy_generation"`
 	Started    timing.Tick  `json:"start_tick_ns"`
 	Released   timing.Tick  `json:"release_tick_ns,omitempty"`
+	Withdrawn  bool         `json:"withdrawn,omitempty"`
 	Effect     string       `json:"effect,omitempty"`
 	EffectTick timing.Tick  `json:"effect_tick_ns,omitempty"`
 	Result     *work.Result `json:"result,omitempty"`
@@ -131,7 +132,7 @@ type job struct {
 	queueOrder uint64
 	queuedAt   timing.Tick
 	wake       chan struct{}
-	cancel     context.CancelFunc
+	running    map[uint32]context.CancelFunc
 }
 
 func (j *job) snapshot() View {
@@ -147,11 +148,47 @@ func (j *job) snapshot() View {
 	return copyOf
 }
 
+// activeAttempt returns the newest attempt while its worker is still
+// physically in flight. A job is Running exactly when this is non-nil.
 func (j *job) activeAttempt() *Attempt {
-	if j.cancel == nil || len(j.view.Attempts) == 0 {
+	latest := j.latestAttempt()
+	if latest == nil {
+		return nil
+	}
+	if _, flying := j.running[latest.Number]; !flying {
+		return nil
+	}
+	return latest
+}
+
+func (j *job) latestAttempt() *Attempt {
+	if len(j.view.Attempts) == 0 {
 		return nil
 	}
 	return &j.view.Attempts[len(j.view.Attempts)-1]
+}
+
+func (j *job) attemptByNumber(number uint32) *Attempt {
+	for i := range j.view.Attempts {
+		if j.view.Attempts[i].Number == number {
+			return &j.view.Attempts[i]
+		}
+	}
+	return nil
+}
+
+// cancelAttempt stops one in-flight worker. Its lane and worker slots stay
+// booked in j.running until the worker physically reports completion.
+func (j *job) cancelAttempt(number uint32) {
+	if cancel, flying := j.running[number]; flying {
+		cancel()
+	}
+}
+
+func (j *job) cancelAll() {
+	for _, cancel := range j.running {
+		cancel()
+	}
 }
 
 func (j *job) notify() {
@@ -205,6 +242,7 @@ type Counters struct {
 	RetryScheduled uint64            `json:"retry_scheduled"`
 	RetryStarted   uint64            `json:"retry_started"`
 	Remapped       uint64            `json:"remapped"`
+	Withdrawn      uint64            `json:"withdrawn_attempts"`
 	Committed      uint64            `json:"committed_effects"`
 	Terminal       map[Status]uint64 `json:"terminal"`
 }

@@ -13,10 +13,14 @@ import (
 )
 
 func (s *Supervisor) eventLocked(j *job, label string, previous policy.Lane, detail string) {
+	s.eventAtLocked(j, uint32(len(j.view.Attempts)), label, previous, detail)
+}
+
+func (s *Supervisor) eventAtLocked(j *job, attempt uint32, label string, previous policy.Lane, detail string) {
 	s.events.Append(observe.Event{
 		Type: label, Time: s.clock.Read(), Job: j.view.ID,
 		Owner: j.owner, Channel: string(j.view.Channel), Lane: string(j.view.Lane),
-		Attempt: uint32(len(j.view.Attempts)), PreviousLane: string(previous),
+		Attempt: attempt, PreviousLane: string(previous),
 		Revision: s.book.Current().Generation, Deadline: j.view.Deadline, Detail: detail,
 	})
 }
@@ -165,12 +169,12 @@ func (s *Supervisor) launchLocked(j *job, now timing.Tick) {
 	s.dequeueLocked(j)
 	j.view.Status = Running
 	ctx, cancel := context.WithCancel(context.Background())
-	j.cancel = cancel
 	attempt := Attempt{
 		Number: uint32(len(j.view.Attempts) + 1), Lane: j.view.Lane,
 		Generation: s.book.Current().Generation, Started: now,
 	}
 	j.view.Attempts = append(j.view.Attempts, attempt)
+	j.running[attempt.Number] = cancel
 	identity := work.Identity{
 		Job: j.view.ID, Attempt: attempt.Number, Lane: string(attempt.Lane),
 		Channel: string(j.view.Channel), Generation: attempt.Generation,
@@ -228,25 +232,32 @@ func (s *Supervisor) complete(identity work.Identity, result work.Result) {
 	if j == nil {
 		return
 	}
-	attempt := j.activeAttempt()
-	if attempt == nil || attempt.Number != identity.Attempt {
+	attempt := j.attemptByNumber(identity.Attempt)
+	if attempt == nil {
 		return
 	}
+	cancel, flying := j.running[identity.Attempt]
+	if !flying {
+		return
+	}
+	delete(j.running, identity.Attempt)
+	cancel()
 	now := s.clock.Now()
 	attempt.Result = &result
 	attempt.Released = now
-	j.cancel()
-	j.cancel = nil
 	s.running--
 	s.byLane[attempt.Lane]--
 	s.counters.Released++
 	s.latencies.Execution(identity.Lane, time.Duration(now-attempt.Started))
-	s.eventLocked(j, "released", "", string(result.Code))
+	s.eventAtLocked(j, identity.Attempt, "released", "", string(result.Code))
 	switch {
 	case j.view.Status.Terminal():
 		if now >= j.view.RetainUntil {
 			s.forgetLocked(j)
 		}
+	case attempt.Withdrawn || attempt != j.latestAttempt():
+		// A withdrawn attempt's fate was decided at withdrawal: its physical
+		// completion only releases the slot it kept occupying until exit.
 	case attempt.Effect != "":
 		s.finalizeLocked(j, Succeeded, attempt.EffectTick, "")
 	case result.Tick >= j.view.Deadline:
@@ -287,9 +298,7 @@ func (s *Supervisor) finalizeLocked(j *job, status Status, when timing.Tick, rea
 	if j.view.Status == Backoff {
 		s.pendingRetry--
 	}
-	if j.cancel != nil {
-		j.cancel()
-	}
+	j.cancelAll()
 	s.agenda.Remove(s.ticket(j, timing.Deadline))
 	s.agenda.Remove(s.ticket(j, timing.Retry))
 	j.view.Status = status
@@ -321,7 +330,7 @@ func (s *Supervisor) trimHistoryLocked() {
 }
 
 func (s *Supervisor) forgetLocked(j *job) {
-	if !j.view.Status.Terminal() || j.cancel != nil {
+	if !j.view.Status.Terminal() || len(j.running) != 0 {
 		return
 	}
 	if j.history != nil {

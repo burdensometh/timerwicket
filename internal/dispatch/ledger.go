@@ -140,7 +140,7 @@ func (s *Supervisor) makeLedgerEntry(j *job, now timing.Tick, cfg policy.Config)
 		State:  view.Status, Channel: view.Channel, BookedLane: view.Lane,
 		PolicyRoute: cfg.Routes[view.Channel], Accepted: view.Acceptance.Tick,
 		AcceptedGeneration: view.OriginalPolicy, RemainingNS: view.Deadline.Remaining(now).Nanoseconds(),
-		Attempts: len(view.Attempts), HeldSlot: j.cancel != nil,
+		Attempts: len(view.Attempts), HeldSlot: len(j.running) != 0,
 	}
 	if view.RetryEnabled {
 		entry.RetryMinimumNS = j.retry.MinimumRun().Nanoseconds()

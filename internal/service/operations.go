@@ -32,6 +32,11 @@ type Cancellation struct {
 	Accepted bool          `json:"accepted"`
 }
 
+type Withdrawal struct {
+	Job       dispatch.View `json:"job"`
+	Withdrawn bool          `json:"withdrawn"`
+}
+
 type PageRequest struct {
 	After uint64 `json:"after,omitempty"`
 	Limit int    `json:"limit,omitempty"`
@@ -201,6 +206,19 @@ func (s *session) executeControl(request Request) (any, error) {
 			return nil, err
 		}
 		return supervisor.Status("", args.Job)
+	case "withdraw_attempt":
+		var args struct {
+			Job     uint64 `json:"job"`
+			Attempt uint32 `json:"attempt"`
+		}
+		if err := request.Decode(&args); err != nil {
+			return nil, err
+		}
+		if args.Attempt == 0 {
+			return nil, &Problem{Code: "invalid", Message: "withdraw_attempt requires a positive attempt number"}
+		}
+		job, withdrawn, err := supervisor.WithdrawAttempt(args.Job, args.Attempt)
+		return Withdrawal{Job: job, Withdrawn: withdrawn}, err
 	default:
 		return nil, &Problem{Code: "unknown_op", Message: "operation is unavailable on control socket"}
 	}
