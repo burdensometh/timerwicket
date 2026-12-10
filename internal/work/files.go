@@ -1,6 +1,8 @@
 package work
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -141,4 +143,36 @@ func EffectIndex(root string) ([]string, error) {
 		}
 	}
 	return names, nil
+}
+
+// EffectIdentity reads a committed effect back from a run directory and
+// reports its size and SHA-256 digest. It exists so the supervisor can project
+// the durable file identity onto a job that reached its terminal decision
+// before the worker physically released its slot.
+func EffectIdentity(root, name string) (int64, string, error) {
+	if !NameOK(name) {
+		return 0, "", errors.New("invalid effect name")
+	}
+	path := filepath.Join(root, effectsDir, name)
+	info, err := os.Lstat(path)
+	if err != nil {
+		return 0, "", err
+	}
+	if !info.Mode().IsRegular() || info.Size() > MaxTextBytes {
+		return 0, "", errors.New("effect is not a regular file within the byte limit")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return 0, "", err
+	}
+	defer file.Close()
+	hash := sha256.New()
+	size, err := io.Copy(hash, io.LimitReader(file, MaxTextBytes+1))
+	if err != nil {
+		return 0, "", err
+	}
+	if size > MaxTextBytes {
+		return 0, "", errors.New("effect exceeds the payload budget")
+	}
+	return size, hex.EncodeToString(hash.Sum(nil)), nil
 }

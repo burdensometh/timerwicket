@@ -108,6 +108,11 @@ func (s *Supervisor) expireLocked(j *job, now timing.Tick) {
 	}
 	attempt := j.activeAttempt()
 	if attempt != nil && attempt.Effect != "" {
+		// The commit decision passed inside the deadline: the publication is
+		// already durable and its identity is fixed. Finalize the success now
+		// so wait/status observe the same result even while the worker is still
+		// winding down; the slot stays occupied until physical completion.
+		s.finalizeLocked(j, Succeeded, attempt.EffectTick, "")
 		return
 	}
 	cause := "deadline while queued"
@@ -233,20 +238,30 @@ func (s *Supervisor) complete(identity work.Identity, result work.Result) {
 		return
 	}
 	now := s.clock.Now()
-	attempt.Result = &result
+	// A late worker report never re-opens an already decided result: the
+	// terminal status, counters and committed effect stay untouched. The
+	// attempt still records its physical release and result for trace parity.
+	alreadyTerminal := j.view.Status.Terminal()
+	if attempt.Result == nil {
+		attempt.Result = &result
+	}
 	attempt.Released = now
-	j.cancel()
-	j.cancel = nil
-	s.running--
-	s.byLane[attempt.Lane]--
+	s.releaseSlotLocked(j, attempt)
 	s.counters.Released++
 	s.latencies.Execution(identity.Lane, time.Duration(now-attempt.Started))
 	s.eventLocked(j, "released", "", string(result.Code))
-	switch {
-	case j.view.Status.Terminal():
-		if now >= j.view.RetainUntil {
+	if alreadyTerminal {
+		// The decision was made before physical completion (for example a
+		// committed publish finalized at its effect tick while the worker kept
+		// winding down). Forget the retained job promptly once it is free.
+		if j.winding && now >= j.view.RetainUntil {
 			s.forgetLocked(j)
 		}
+		s.trimHistoryLocked()
+		s.signal()
+		return
+	}
+	switch {
 	case attempt.Effect != "":
 		s.finalizeLocked(j, Succeeded, attempt.EffectTick, "")
 	case result.Tick >= j.view.Deadline:
@@ -260,6 +275,20 @@ func (s *Supervisor) complete(identity work.Identity, result work.Result) {
 	}
 	s.trimHistoryLocked()
 	s.signal()
+}
+
+// releaseSlotLocked frees the physical worker slot. A job that is already
+// logically terminal keeps holding the slot until the worker returns, so the
+// scheduler cannot hand the same lane to another job early.
+func (s *Supervisor) releaseSlotLocked(j *job, attempt *Attempt) {
+	if j.cancel == nil {
+		return
+	}
+	j.cancel()
+	j.cancel = nil
+	j.winding = false
+	s.running--
+	s.byLane[attempt.Lane]--
 }
 
 func (s *Supervisor) scheduleRetryLocked(j *job, now timing.Tick) bool {
@@ -287,8 +316,17 @@ func (s *Supervisor) finalizeLocked(j *job, status Status, when timing.Tick, rea
 	if j.view.Status == Backoff {
 		s.pendingRetry--
 	}
+	// A still-running worker keeps occupying its slot until complete()
+	// observes the physical release. A committed success is left to wind down
+	// naturally (canceling its context would interrupt an operator gate and
+	// hurry the worker for no reason); every other terminal decision cancels
+	// the worker so it stops promptly. The cancel handle is retained either way
+	// as the slot-occupancy marker.
 	if j.cancel != nil {
-		j.cancel()
+		if attempt := j.activeAttempt(); status != Succeeded || attempt == nil || attempt.Effect == "" {
+			j.cancel()
+		}
+		j.winding = true
 	}
 	s.agenda.Remove(s.ticket(j, timing.Deadline))
 	s.agenda.Remove(s.ticket(j, timing.Retry))
@@ -296,6 +334,19 @@ func (s *Supervisor) finalizeLocked(j *job, status Status, when timing.Tick, rea
 	j.view.FinishedAt = when
 	j.view.RetryAt = 0
 	j.view.Reason = reason
+	if status == Succeeded {
+		if attempt := j.activeAttempt(); attempt != nil && attempt.Effect != "" {
+			// Project the durable file identity immediately: the worker may
+			// still be winding down, but wait/status must already report the
+			// exact committed file and its digest.
+			j.view.Effect = attempt.Effect
+			j.view.EffectTick = attempt.EffectTick
+			if size, digest, err := s.executor.EffectIdentity(attempt.Effect); err == nil {
+				j.view.EffectBytes = size
+				j.view.EffectSHA256 = digest
+			}
+		}
+	}
 	j.view.RetainUntil = s.clock.Now().Add(j.retention)
 	j.history = s.history.PushBack(j)
 	s.agenda.Set(s.ticket(j, timing.Forget), j.view.RetainUntil)

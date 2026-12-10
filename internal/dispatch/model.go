@@ -112,6 +112,12 @@ type View struct {
 	FinishedAt     timing.Tick    `json:"terminal_tick_ns,omitempty"`
 	RetainUntil    timing.Tick    `json:"retain_until_tick_ns,omitempty"`
 	Reason         string         `json:"reason,omitempty"`
+	// Effect identity is projected onto the view as soon as the commit decision
+	// passes, so it is observable even while the worker is still winding down.
+	Effect         string `json:"effect,omitempty"`
+	EffectTick     timing.Tick `json:"effect_tick_ns,omitempty"`
+	EffectSHA256   string `json:"effect_sha256,omitempty"`
+	EffectBytes    int64  `json:"effect_bytes,omitempty"`
 	Attempts       []Attempt      `json:"attempts"`
 }
 
@@ -132,6 +138,11 @@ type job struct {
 	queuedAt   timing.Tick
 	wake       chan struct{}
 	cancel     context.CancelFunc
+	// winding marks a job whose logical result is already terminal while its
+	// physical worker is still unwinding. It keeps occupying its worker slot
+	// until complete() observes the physical release, but the terminal view is
+	// already observable through wait/status and the result is immutable.
+	winding bool
 }
 
 func (j *job) snapshot() View {

@@ -111,11 +111,21 @@ func (s *Supervisor) Close() error {
 		now := s.clock.Now()
 		for _, j := range s.jobs {
 			if j.view.Status.Terminal() {
+				// Already decided jobs only need their winding worker to stop
+				// so the slot is released before the executor shuts down.
+				if j.cancel != nil {
+					j.cancel()
+				}
 				continue
 			}
 			attempt := j.activeAttempt()
 			if attempt != nil && attempt.Effect != "" {
-				j.cancel()
+				// The commit decision already passed: preserve the success and
+				// just wind the worker down; complete() finalizes it.
+				s.finalizeLocked(j, Succeeded, attempt.EffectTick, "")
+				if j.cancel != nil {
+					j.cancel()
+				}
 				continue
 			}
 			s.finalizeLocked(j, Canceled, now, "service shutdown")
@@ -232,6 +242,10 @@ func (s *Supervisor) Cancel(owner string, id uint64) (View, bool, error) {
 	}
 	attempt := j.activeAttempt()
 	if attempt != nil && attempt.Effect != "" {
+		// The durable commit already decided the outcome. Surface that success
+		// through the same entry points instead of leaving the job running.
+		s.finalizeLocked(j, Succeeded, attempt.EffectTick, "")
+		s.signal()
 		return j.snapshot(), false, nil
 	}
 	s.finalizeLocked(j, Canceled, now, "canceled by client")

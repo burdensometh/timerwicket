@@ -95,6 +95,14 @@ func (e *Executor) Faults() uint64 {
 
 func (e *Executor) Gates() *Gates { return e.gates }
 
+// WorkRoot is the run directory holding inputs and committed effects.
+func (e *Executor) WorkRoot() string { return e.files.Root() }
+
+// EffectIdentity reports the size and SHA-256 digest of a committed effect.
+func (e *Executor) EffectIdentity(name string) (int64, string, error) {
+	return EffectIdentity(e.files.Root(), name)
+}
+
 func (e *Executor) mark(identity Identity, phase Phase, result Result) {
 	item := Trace{
 		Identity: identity, Phase: phase, Moment: e.clock.Read(),
