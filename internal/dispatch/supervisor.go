@@ -175,10 +175,24 @@ func (s *Supervisor) Submit(owner string, input Request) (View, bool, error) {
 		s.counters.Rejected++
 		return View{}, false, problem("retry_disabled", "retry requests are disabled by current policy")
 	}
+	// Bind the request to the gate generation present at admission. A forget
+	// and re-arm of the same name later must not move this work onto the new
+	// gate; it remains answerable only to this instance.
+	gates := work.GateSet{}
+	if input.Work.Gate != "" {
+		ref := s.executor.Gates().Resolve(input.Work.Gate)
+		switch input.Work.GatePhase {
+		case work.GateBeforeEffect:
+			gates.Effect = ref
+		case work.GateBeforeResult:
+			gates.Result = ref
+		}
+	}
 	s.sequence++
 	j := &job{
 		owner: owner, request: input, retry: cfg.Retry,
 		retention: time.Duration(cfg.Admission.RetainMS) * time.Millisecond, wake: make(chan struct{}),
+		gate: gates,
 		view: View{
 			ID: s.sequence, Token: input.Token, Operation: input.Work.Operation, Channel: input.Channel,
 			Lane: lane, Acceptance: accepted, Deadline: accepted.Tick.Add(lifetime),

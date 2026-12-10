@@ -60,6 +60,15 @@ type Result struct {
 
 var ErrPermit = errors.New("work no longer holds a commit permit")
 
+// GateSet carries the gate instances captured when the owning request was
+// admitted. Only the phase the spec selects is populated, but both point at
+// the gate generation the request is bound to; later arms of the same name
+// create distinct instances that cannot release this work.
+type GateSet struct {
+	Effect GateRef
+	Result GateRef
+}
+
 // Permit serializes the visible effect and result commitment with the job's
 // terminal decision. Making or syncing the staged file happens before it.
 type Permit func(Identity, string, func() error) error
@@ -106,11 +115,11 @@ func (e *Executor) mark(identity Identity, phase Phase, result Result) {
 	}
 }
 
-func (e *Executor) Run(ctx context.Context, identity Identity, spec Spec, permit Permit) (result Result) {
+func (e *Executor) Run(ctx context.Context, identity Identity, spec Spec, gates GateSet, permit Permit) (result Result) {
 	e.mark(identity, Started, Result{})
 	defer func() {
 		if spec.GatePhase == GateBeforeResult {
-			if err := e.gates.Wait(ctx, spec.Gate); err != nil && result.EffectName == "" {
+			if err := e.gates.WaitRef(ctx, gates.Result); err != nil && result.EffectName == "" {
 				result = fromError(err)
 			}
 		}
@@ -131,7 +140,7 @@ func (e *Executor) Run(ctx context.Context, identity Identity, spec Spec, permit
 	case CheckFile:
 		return e.checkFile(ctx, spec.Input)
 	case Publish:
-		return e.publish(ctx, identity, spec, permit)
+		return e.publish(ctx, identity, spec, gates, permit)
 	default:
 		return Result{Code: InvalidInput, Detail: "unknown operation"}
 	}
@@ -193,7 +202,7 @@ func (e *Executor) checkFile(ctx context.Context, name string) Result {
 	return Result{Code: Done, SHA256: hex.EncodeToString(hash.Sum(nil)), Bytes: received}
 }
 
-func (e *Executor) publish(ctx context.Context, identity Identity, spec Spec, permit Permit) Result {
+func (e *Executor) publish(ctx context.Context, identity Identity, spec Spec, gates GateSet, permit Permit) Result {
 	payload := spec.Input
 	staged, err := e.files.Stage(identity, []byte(payload))
 	if err != nil {
@@ -202,7 +211,7 @@ func (e *Executor) publish(ctx context.Context, identity Identity, spec Spec, pe
 	defer staged.Discard()
 	e.mark(identity, Prepared, Result{Bytes: int64(len(payload))})
 	if spec.GatePhase == GateBeforeEffect {
-		if err := e.gates.Wait(ctx, spec.Gate); err != nil {
+		if err := e.gates.WaitRef(ctx, gates.Effect); err != nil {
 			return fromError(err)
 		}
 	}

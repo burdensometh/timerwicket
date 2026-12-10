@@ -42,6 +42,19 @@ type gate struct {
 	open chan struct{}
 }
 
+// GateRef pins a caller to the concrete gate instance it was handed. A name can
+// be forgotten and armed again while an accepted request is still queued, so
+// waiting by name alone could bind that request to a later generation. The ref
+// keeps the original instance reachable and makes the request answer only to
+// the gate that existed when it was admitted.
+type GateRef struct {
+	item *gate
+}
+
+// Valid reports whether the reference resolved to an existing gate at capture
+// time.
+func (r GateRef) Valid() bool { return r.item != nil }
+
 type Gates struct {
 	mu    sync.Mutex
 	clock *timing.Clock
@@ -75,6 +88,21 @@ func (g *Gates) Arm(name string, holdMillis int64) (GateView, error) {
 	}
 	g.items[name] = item
 	return item.view, nil
+}
+
+// Resolve captures the gate instance currently registered under name. A
+// request admits this reference so later forget/rearm cycles under the same
+// name cannot change which gate governs it. An unknown name yields an invalid
+// reference whose wait reports the same lookup error as a name-based wait.
+func (g *Gates) Resolve(name string) GateRef {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	item := g.items[name]
+	if item == nil {
+		return GateRef{}
+	}
+	g.expire(item, g.clock.Now())
+	return GateRef{item: item}
 }
 
 func (g *Gates) Release(name string) (GateView, error) {
@@ -140,12 +168,28 @@ func (g *Gates) prune(now timing.Tick) {
 }
 
 func (g *Gates) Wait(ctx context.Context, name string) error {
+	ref := GateRef{}
 	g.mu.Lock()
 	item := g.items[name]
+	if item != nil {
+		g.expire(item, g.clock.Now())
+		ref = GateRef{item: item}
+	}
+	g.mu.Unlock()
+	return g.WaitRef(ctx, ref)
+}
+
+// WaitRef blocks on the pinned gate instance rather than re-resolving its
+// name. Releasing the captured gate lets this caller through; expiring it
+// without release removes the authorization even if a new gate now owns the
+// name. The arrival and active-waiter counters stay with the captured
+// instance, so forget/rearm cycles and unrelated gates are not disturbed.
+func (g *Gates) WaitRef(ctx context.Context, ref GateRef) error {
+	item := ref.item
 	if item == nil {
-		g.mu.Unlock()
 		return errors.New("work gate is unknown")
 	}
+	g.mu.Lock()
 	now := g.clock.Now()
 	g.expire(item, now)
 	item.view.Arrived++
