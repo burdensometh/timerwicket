@@ -27,20 +27,22 @@ type Supervisor struct {
 	closeErr  error
 	workers   sync.WaitGroup
 
-	jobs         map[uint64]*job
-	byToken      map[ownerToken]*job
-	perOwner     map[string]int
-	queues       map[policy.Lane]*list.List
-	byLane       map[policy.Lane]int
-	history      *list.List
-	active       int
-	pendingRetry int
-	running      int
-	effects      int
-	sequence     uint64
-	queueOrder   uint64
-	stop         bool
-	counters     Counters
+	jobs           map[uint64]*job
+	byToken        map[ownerToken]*job
+	perOwner       map[string]int
+	queues         map[policy.Lane]*list.List
+	byLane         map[policy.Lane]int
+	reservations   map[uint64]*Reservation
+	reservationSeq uint64
+	history        *list.List
+	active         int
+	pendingRetry   int
+	running        int
+	effects        int
+	sequence       uint64
+	queueOrder     uint64
+	stop           bool
+	counters       Counters
 }
 
 func New(clock *timing.Clock, config policy.Config, workdir string, events *observe.Ring) (*Supervisor, error) {
@@ -53,7 +55,8 @@ func New(clock *timing.Clock, config policy.Config, workdir string, events *obse
 		latencies: observe.NewLatencies(), wake: make(chan struct{}, 1), stopped: make(chan struct{}),
 		jobs: make(map[uint64]*job), byToken: make(map[ownerToken]*job),
 		perOwner: make(map[string]int), queues: make(map[policy.Lane]*list.List),
-		byLane: make(map[policy.Lane]int), history: list.New(),
+		byLane: make(map[policy.Lane]int), reservations: make(map[uint64]*Reservation),
+		history:  list.New(),
 		counters: Counters{Terminal: make(map[Status]uint64)},
 	}
 	for _, lane := range policy.Lanes() {

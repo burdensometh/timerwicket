@@ -151,6 +151,23 @@ func (s *session) executeControl(request Request) (any, error) {
 			return nil, err
 		}
 		return supervisor.Rollback(args.Expected, args.Target, args.Reason)
+	case "reserve":
+		var args dispatch.ReserveRequest
+		if err := request.Decode(&args); err != nil {
+			return nil, err
+		}
+		return supervisor.Reserve(args)
+	case "withdraw_reservation":
+		var args dispatch.WithdrawReservationRequest
+		if err := request.Decode(&args); err != nil {
+			return nil, err
+		}
+		return supervisor.WithdrawReservation(args)
+	case "reservations":
+		if err := request.Decode(&struct{}{}); err != nil {
+			return nil, err
+		}
+		return supervisor.Reservations(), nil
 	case "policy_history":
 		var args PageRequest
 		if err := request.Decode(&args); err != nil {

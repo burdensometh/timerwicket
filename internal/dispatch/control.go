@@ -78,6 +78,10 @@ func (s *Supervisor) afterPolicyLocked(revision policy.Revision, changes []polic
 			Type: "policy_applied", Time: revision.Changed,
 			Revision: revision.Generation, Detail: revision.Reason,
 		})
+		// Reconcile before remapping: reservations that no longer match the
+		// new routing stop promising slots, while slots already handed to
+		// running jobs stay with those jobs.
+		s.reconcileReservationsLocked(revision.Config.Routes)
 		remapped = s.reassignLocked()
 		s.trimHistoryLocked()
 		s.signal()
@@ -173,6 +177,7 @@ func (s *Supervisor) Overview() Overview {
 		state := LaneView{
 			Queued: queue.Len(), Running: s.byLane[lane], Paused: limits.Paused,
 			Workers: limits.Workers, QueueLimit: limits.QueueLimit,
+			ReservedSlots: s.reservedRemainingLocked(lane), ReservedHeld: s.reservedHeldLocked(lane),
 		}
 		if first := queue.Front(); first != nil {
 			state.OldestQueued = first.Value.(*job).queuedAt

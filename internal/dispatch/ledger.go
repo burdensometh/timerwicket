@@ -36,6 +36,7 @@ type LedgerEntry struct {
 	RetryMinimumNS     int64          `json:"retry_minimum_ns,omitempty"`
 	Attempts           int            `json:"attempts"`
 	HeldSlot           bool           `json:"held_slot"`
+	ReservationID      uint64         `json:"reservation_id,omitempty"`
 	EffectCommitted    bool           `json:"effect_committed"`
 	Capacity           string         `json:"capacity"`
 }
@@ -140,7 +141,7 @@ func (s *Supervisor) makeLedgerEntry(j *job, now timing.Tick, cfg policy.Config)
 		State:  view.Status, Channel: view.Channel, BookedLane: view.Lane,
 		PolicyRoute: cfg.Routes[view.Channel], Accepted: view.Acceptance.Tick,
 		AcceptedGeneration: view.OriginalPolicy, RemainingNS: view.Deadline.Remaining(now).Nanoseconds(),
-		Attempts: len(view.Attempts), HeldSlot: j.cancel != nil,
+		Attempts: len(view.Attempts), HeldSlot: j.cancel != nil, ReservationID: j.reserved,
 	}
 	if view.RetryEnabled {
 		entry.RetryMinimumNS = j.retry.MinimumRun().Nanoseconds()
@@ -162,6 +163,8 @@ func (s *Supervisor) makeLedgerEntry(j *job, now timing.Tick, cfg policy.Config)
 			entry.Capacity = "global_capacity"
 		case s.byLane[view.Lane] >= limits.Workers:
 			entry.Capacity = "lane_capacity"
+		case s.reservationForLocked(view.Channel, view.Lane) != nil:
+			entry.Capacity = "reserved"
 		default:
 			entry.Capacity = "eligible"
 		}

@@ -56,6 +56,15 @@ Pass `gate` and `gate_phase` with a work request to use an operator-controlled g
 | `sample`, `samples`, `compare_samples` | Live Linux process data, retained observations, and exact counter deltas using sequence endpoints. |
 | `latencies`, `connections` | Fixed bucket elapsed-time distributions and current connection pressure. |
 | `arm_gate`, `release_gate`, `forget_gate`, `gates` | Named controlled pauses with `hold_ms` on arm. Awaiting work continues on release or loses its authorization if canceled. |
+| `reserve`, `withdraw_reservation`, `reservations` | Hold worker slots in a channel's current lane for that channel's queued work, release a reservation online, or list active reservations. Fenced by `expected_generation`. |
+
+### Slot reservations
+
+When a lane is shrunk or rerouted, an operator can reserve the next worker slots that become free in one target channel's current lane. A reservation takes `channel`, a positive `slots` count, a `reason`, and the `expected_generation`; it binds to the lane that currently routes that channel. Reserved slots are drawn from the lane's existing worker limit, so they never add capacity and the total in-flight count cannot exceed the global or per-lane limits. At least one worker per lane must stay unreserved so other channels cannot be starved.
+
+While a reservation is outstanding, its target channel's eligible queued requests claim the reserved slots first, in queue order and subject to their own deadlines; other channels routed through the same lane continue to use the unreserved remainder. An attempt that already started keeps running on, and settles against, the lane where it began — reservations only steer launches that have not happened yet. A slot stays accounted against its reservation until the occupying attempt physically completes, including when that attempt later retries.
+
+`withdraw_reservation` takes effect immediately: outstanding promises disappear, while jobs already launched through the reservation run to completion on their original lane. Both reservations and policy changes are fenced by the same generation counter, so a delayed adjustment carrying a stale `expected_generation` is rejected with `conflict` and can never reclaim a slot a newer revision already decided. An `apply` or `rollback` that reroutes a channel automatically revokes reservations whose lane no longer matches the new route; rollback still emits a fresh revision. The same long-lived data connections keep submitting and waiting throughout. Reservation lifecycle events (`reservation_held`, `reservation_consumed`, `reservation_withdrawn`, `reservation_revoked`, `reservation_settled`) appear in the event stream, and the deadline ledger marks each entry's `reservation_id` and a `reserved` capacity reason.
 
 ```sh
 /tmp/timerwicket call -socket "$run/control" -op apply \

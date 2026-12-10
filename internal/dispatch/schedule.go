@@ -139,11 +139,32 @@ func (s *Supervisor) retryReadyLocked(j *job, now timing.Tick) {
 func (s *Supervisor) nextLocked(cfg policy.Config) *job {
 	for _, lane := range cfg.Order {
 		limit := cfg.Lanes[lane]
-		if limit.Paused || s.byLane[lane] >= limit.Workers {
+		queue := s.queues[lane]
+		if limit.Paused || queue.Len() == 0 || s.byLane[lane] >= limit.Workers {
 			continue
 		}
-		if first := s.queues[lane].Front(); first != nil {
-			return first.Value.(*job)
+		// The reservation footprint (unconserved promises plus physically
+		// occupied reserved slots) is drawn from the lane's own workers, so it
+		// can never raise the in-flight total. Non-target work may only fill
+		// the unreserved remainder; target work gets the promised portion.
+		total := s.reservedTotalLocked(lane)
+		occupied := s.reservedOccupancyLocked(lane)
+		unreserved := limit.Workers - total
+		nonReserved := s.byLane[lane] - occupied
+		front := queue.Front().Value.(*job)
+		if s.reservationForLocked(front.view.Channel, lane) != nil {
+			return front
+		}
+		if nonReserved < unreserved {
+			return front
+		}
+		// The free slots are promised to target channels: skip non-target jobs
+		// and return the earliest queued request that holds a reservation.
+		for element := queue.Front(); element != nil; element = element.Next() {
+			candidate := element.Value.(*job)
+			if s.reservationForLocked(candidate.view.Channel, lane) != nil {
+				return candidate
+			}
 		}
 	}
 	return nil
@@ -177,6 +198,7 @@ func (s *Supervisor) launchLocked(j *job, now timing.Tick) {
 	}
 	s.running++
 	s.byLane[attempt.Lane]++
+	s.consumeReservationLocked(j, attempt.Lane)
 	s.counters.Launched++
 	if attempt.Number == 2 {
 		s.counters.RetryStarted++
@@ -239,6 +261,7 @@ func (s *Supervisor) complete(identity work.Identity, result work.Result) {
 	j.cancel = nil
 	s.running--
 	s.byLane[attempt.Lane]--
+	s.releaseReservationLocked(j)
 	s.counters.Released++
 	s.latencies.Execution(identity.Lane, time.Duration(now-attempt.Started))
 	s.eventLocked(j, "released", "", string(result.Code))

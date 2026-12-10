@@ -132,6 +132,7 @@ type job struct {
 	queuedAt   timing.Tick
 	wake       chan struct{}
 	cancel     context.CancelFunc
+	reserved   uint64
 }
 
 func (j *job) snapshot() View {
@@ -188,12 +189,14 @@ type JobPage struct {
 }
 
 type LaneView struct {
-	Queued       int         `json:"queued"`
-	Running      int         `json:"running"`
-	Paused       bool        `json:"paused"`
-	Workers      int         `json:"workers"`
-	QueueLimit   int         `json:"queue_limit"`
-	OldestQueued timing.Tick `json:"oldest_queue_tick_ns,omitempty"`
+	Queued        int         `json:"queued"`
+	Running       int         `json:"running"`
+	Paused        bool        `json:"paused"`
+	Workers       int         `json:"workers"`
+	QueueLimit    int         `json:"queue_limit"`
+	ReservedSlots int         `json:"reserved_slots"`
+	ReservedHeld  int         `json:"reserved_held"`
+	OldestQueued  timing.Tick `json:"oldest_queue_tick_ns,omitempty"`
 }
 
 type Counters struct {
