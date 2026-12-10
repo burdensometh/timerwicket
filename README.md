@@ -33,6 +33,21 @@ Send UTF-8 JSON objects terminated by newline. Requests have a positive connecti
 
 The data socket also accepts `cancel` and `list`. For a retained token, submitting the same request again returns the original ID without adding work. Duplicate tokens with a different body receive `conflict`. A lost or slow receiving connection does not cancel already accepted jobs. An explicit wait budget is separate from the job deadline.
 
+### Reserved publish receipts
+
+A request may ask for its terminal reply to be reserved by passing `receipt_ms` alongside a `token`. The window is counted from the moment the job reaches its terminal state, so a long-running publish still keeps its reply for the full requested period. Inside the window:
+
+- resending the identical request under the same owner and token returns the original ID and outcome without creating new work or writing another effect;
+- resending a token with any different body returns `conflict`;
+- another owner cannot read, occupy, or take over the receipt, even if it guesses the job ID;
+- the ordinary `history_limit` eviction skips a reserved job, so a burst of other terminal jobs cannot displace it.
+
+The policy field `admission.receipt_limit` caps live reservations. A request that would exceed it is rejected with `receipt_limit` before it is admitted, enqueued, or started. Releasing happens when the reservation expires, when its owner cancels an unfinished job, or when the job is otherwise forgotten; the quota slot is returned and the job then becomes eligible for normal history eviction. `view.receipt_until_tick_ns` shows the deadline, `overview.receipts` shows occupancy, and counters `receipts_reserved` / `receipts_ended` track the lifecycle.
+
+```json
+{"id":5,"op":"submit","args":{"token":"publish-a","channel":"urgent","deadline_ms":1000,"receipt_ms":30000,"work":{"operation":"publish","input":"receipt body"}}}
+```
+
 ### Request deadlines and effects
 
 The request deadline is frozen at admission in elapsed process nanoseconds. Changes to the application wall projection do not affect it. Queued work may change lanes during a policy update. In-flight work continues to occupy the lane where it started. A deadline or explicit cancel can terminate a running job even while the worker is still winding down. Its slot is released at physical completion. In-flight publication that has already passed the commit decision remains successful and yields the committed file. The file may exist before the reply is delivered.

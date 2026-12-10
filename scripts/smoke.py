@@ -51,9 +51,11 @@ def readiness(process, paths):
         time.sleep(0.01)
 
 
-def submit(peer, channel, token, deadline, operation="wait", retry=False, **spec):
+def submit(peer, channel, token, deadline, operation="wait", retry=False,
+           receipt_ms=0, **spec):
+    extra = {"receipt_ms": receipt_ms} if receipt_ms else {}
     return peer.call("submit", channel=channel, token=token, deadline_ms=deadline,
-                     retry=retry, work={"operation": operation, **spec})
+                     retry=retry, **extra, work={"operation": operation, **spec})
 
 
 def exercise(binary, root):

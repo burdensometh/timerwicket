@@ -56,8 +56,17 @@ type Admission struct {
 	ActiveLimit    int   `json:"active_limit"`
 	HistoryLimit   int   `json:"history_limit"`
 	RetainMS       int64 `json:"retain_ms"`
+	ReceiptLimit   int   `json:"receipt_limit"`
 	ActivePerOwner int   `json:"active_per_owner"`
 }
+
+// Receipt reservations are explicit client requests. Their lifetime is
+// measured from the terminal result, so a long-running publish still keeps
+// its reply available for the entire requested window.
+const (
+	MinReceiptMS int64 = 10
+	MaxReceiptMS int64 = 3600000
+)
 
 type Config struct {
 	Workers   int                 `json:"workers"`
@@ -84,7 +93,8 @@ func Default() Config {
 		Retry: RetryLimits{Enabled: true, BackoffMS: 60, MinimumRunMS: 30},
 		Admission: Admission{
 			DefaultTTLMS: 2000, MinTTLMS: 15, MaxTTLMS: 60000,
-			ActiveLimit: 256, HistoryLimit: 512, RetainMS: 60000, ActivePerOwner: 64,
+			ActiveLimit: 256, HistoryLimit: 512, RetainMS: 60000,
+			ReceiptLimit: 64, ActivePerOwner: 64,
 		},
 		Order: Lanes(),
 	}
@@ -170,7 +180,18 @@ func (a Admission) validate() error {
 	if a.RetainMS < 10 || a.RetainMS > 3600000 {
 		return errors.New("retain_ms must be between 10 and 3600000")
 	}
+	if a.ReceiptLimit < 0 || a.ReceiptLimit > 16384 {
+		return errors.New("receipt_limit must be between 0 and 16384")
+	}
 	return nil
+}
+
+// ReceiptLifetime checks a client-requested reservation window.
+func ReceiptLifetime(ms int64) (time.Duration, error) {
+	if ms < MinReceiptMS || ms > MaxReceiptMS {
+		return 0, fmt.Errorf("receipt_ms must be between %d and %d", MinReceiptMS, MaxReceiptMS)
+	}
+	return time.Duration(ms) * time.Millisecond, nil
 }
 
 func (a Admission) Lifetime(requestMS int64) (time.Duration, error) {

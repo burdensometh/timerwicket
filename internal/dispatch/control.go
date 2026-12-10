@@ -160,7 +160,8 @@ func (s *Supervisor) Overview() Overview {
 	revision := s.book.Current()
 	result := Overview{
 		Now: now, Generation: revision.Generation, Active: s.active, Running: s.running,
-		Backoff: s.pendingRetry, Retained: s.history.Len(), Workers: revision.Config.Workers,
+		Backoff: s.pendingRetry, Retained: s.history.Len(), Receipts: s.receipts,
+		Workers:  revision.Config.Workers,
 		Stopping: s.stop, Agenda: s.agenda.Counts(), Lanes: make(map[policy.Lane]LaneView),
 		Counters: s.counters, EffectsWritten: s.effects, TraceFailures: s.executor.Faults(),
 	}

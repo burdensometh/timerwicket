@@ -36,6 +36,7 @@ type Supervisor struct {
 	active       int
 	pendingRetry int
 	running      int
+	receipts     int
 	effects      int
 	sequence     uint64
 	queueOrder   uint64
@@ -165,6 +166,20 @@ func (s *Supervisor) Submit(owner string, input Request) (View, bool, error) {
 		s.counters.Rejected++
 		return View{}, false, err
 	}
+	var receipt time.Duration
+	if input.ReceiptMS != 0 {
+		receipt, err = policy.ReceiptLifetime(input.ReceiptMS)
+		if err != nil {
+			s.counters.Rejected++
+			return View{}, false, problem("invalid", "%s", err.Error())
+		}
+		// The reservation quota is checked before admission so that an
+		// over-quota resend can never enqueue or start new work.
+		if s.receipts >= cfg.Admission.ReceiptLimit {
+			s.counters.Rejected++
+			return View{}, false, problem("receipt_limit", "receipt reservation limit reached")
+		}
+	}
 	lane := cfg.Routes[input.Channel]
 	if s.active >= cfg.Admission.ActiveLimit || s.perOwner[owner] >= cfg.Admission.ActivePerOwner ||
 		s.queues[lane].Len() >= cfg.Lanes[lane].QueueLimit {
@@ -178,7 +193,8 @@ func (s *Supervisor) Submit(owner string, input Request) (View, bool, error) {
 	s.sequence++
 	j := &job{
 		owner: owner, request: input, retry: cfg.Retry,
-		retention: time.Duration(cfg.Admission.RetainMS) * time.Millisecond, wake: make(chan struct{}),
+		retention: time.Duration(cfg.Admission.RetainMS) * time.Millisecond,
+		receipt:   receipt, reserved: input.ReceiptMS != 0, wake: make(chan struct{}),
 		view: View{
 			ID: s.sequence, Token: input.Token, Operation: input.Work.Operation, Channel: input.Channel,
 			Lane: lane, Acceptance: accepted, Deadline: accepted.Tick.Add(lifetime),
@@ -192,6 +208,10 @@ func (s *Supervisor) Submit(owner string, input Request) (View, bool, error) {
 	s.active++
 	s.perOwner[owner]++
 	s.counters.Accepted++
+	if j.reserved {
+		s.receipts++
+		s.counters.Receipts++
+	}
 	s.enqueueLocked(j, accepted.Tick)
 	s.agenda.Set(s.ticket(j, timing.Deadline), j.view.Deadline)
 	s.eventLocked(j, "accepted", "", "")
@@ -228,6 +248,13 @@ func (s *Supervisor) Cancel(owner string, id uint64) (View, bool, error) {
 		return View{}, false, err
 	}
 	if j.view.Status.Terminal() {
+		if j.reserved {
+			// An explicit cancel of an already finished job releases the
+			// reservation early; the job still follows ordinary retention.
+			s.releaseReceiptLocked(j)
+			s.trimHistoryLocked()
+			s.signal()
+		}
 		return j.snapshot(), false, nil
 	}
 	attempt := j.activeAttempt()

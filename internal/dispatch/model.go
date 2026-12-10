@@ -60,6 +60,7 @@ type Request struct {
 	Channel    policy.Channel `json:"channel"`
 	DeadlineMS int64          `json:"deadline_ms,omitempty"`
 	Retry      bool           `json:"retry,omitempty"`
+	ReceiptMS  int64          `json:"receipt_ms,omitempty"`
 	Work       work.Spec      `json:"work"`
 }
 
@@ -82,6 +83,14 @@ func (r Request) check() error {
 	}
 	if r.Token != "" && !ValidOwner(r.Token) {
 		return problem("invalid", "invalid idempotency token")
+	}
+	if r.ReceiptMS != 0 {
+		if r.Token == "" {
+			return problem("invalid", "a receipt reservation requires an idempotency token")
+		}
+		if _, err := policy.ReceiptLifetime(r.ReceiptMS); err != nil {
+			return problem("invalid", "%s", err.Error())
+		}
 	}
 	return r.Work.Verify()
 }
@@ -111,6 +120,7 @@ type View struct {
 	RetryAt        timing.Tick    `json:"retry_at_tick_ns,omitempty"`
 	FinishedAt     timing.Tick    `json:"terminal_tick_ns,omitempty"`
 	RetainUntil    timing.Tick    `json:"retain_until_tick_ns,omitempty"`
+	ReceiptUntil   timing.Tick    `json:"receipt_until_tick_ns,omitempty"`
 	Reason         string         `json:"reason,omitempty"`
 	Attempts       []Attempt      `json:"attempts"`
 }
@@ -126,6 +136,8 @@ type job struct {
 	view       View
 	retry      policy.RetryLimits
 	retention  time.Duration
+	receipt    time.Duration
+	reserved   bool
 	entry      *list.Element
 	history    *list.Element
 	queueOrder uint64
@@ -205,6 +217,8 @@ type Counters struct {
 	RetryScheduled uint64            `json:"retry_scheduled"`
 	RetryStarted   uint64            `json:"retry_started"`
 	Remapped       uint64            `json:"remapped"`
+	Receipts       uint64            `json:"receipts_reserved"`
+	ReceiptEnded   uint64            `json:"receipts_ended"`
 	Committed      uint64            `json:"committed_effects"`
 	Terminal       map[Status]uint64 `json:"terminal"`
 }
@@ -216,6 +230,7 @@ type Overview struct {
 	Running        int                      `json:"physical_running"`
 	Backoff        int                      `json:"backoff"`
 	Retained       int                      `json:"retained"`
+	Receipts       int                      `json:"receipts"`
 	Workers        int                      `json:"workers"`
 	Stopping       bool                     `json:"stopping"`
 	Agenda         map[timing.TimerKind]int `json:"agenda"`

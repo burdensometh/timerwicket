@@ -97,7 +97,13 @@ func (s *Supervisor) processDueLocked(now timing.Tick) {
 		case timing.Retry:
 			s.retryReadyLocked(j, now)
 		case timing.Forget:
-			s.forgetLocked(j)
+			// A live reservation is not evicted with ordinary retention; it
+			// is forgotten when its own receipt deadline arrives instead.
+			if !j.reserved {
+				s.forgetLocked(j)
+			}
+		case timing.Receipt:
+			s.expireReceiptLocked(j)
 		}
 	}
 }
@@ -297,8 +303,25 @@ func (s *Supervisor) finalizeLocked(j *job, status Status, when timing.Tick, rea
 	j.view.RetryAt = 0
 	j.view.Reason = reason
 	j.view.RetainUntil = s.clock.Now().Add(j.retention)
+	if j.reserved {
+		if status == Canceled {
+			// An explicit cancel is a release: the quota slot is free at once
+			// and the canceled job follows ordinary retention.
+			s.releaseReceiptLocked(j)
+		} else {
+			// The reservation clock starts when the terminal result exists,
+			// and the retained reply lasts at least that long.
+			j.view.ReceiptUntil = s.clock.Now().Add(j.receipt)
+			if j.view.ReceiptUntil > j.view.RetainUntil {
+				j.view.RetainUntil = j.view.ReceiptUntil
+			}
+		}
+	}
 	j.history = s.history.PushBack(j)
 	s.agenda.Set(s.ticket(j, timing.Forget), j.view.RetainUntil)
+	if j.reserved {
+		s.agenda.Set(s.ticket(j, timing.Receipt), j.view.ReceiptUntil)
+	}
 	s.active--
 	s.perOwner[j.owner]--
 	if s.perOwner[j.owner] == 0 {
@@ -316,6 +339,11 @@ func (s *Supervisor) trimHistoryLocked() {
 	for cursor := s.history.Front(); s.history.Len() > limit && cursor != nil; {
 		j := cursor.Value.(*job)
 		cursor = cursor.Next()
+		if j.reserved {
+			// An explicit receipt reservation owns its retained reply until
+			// its deadline or an explicit release, whichever comes first.
+			continue
+		}
 		s.forgetLocked(j)
 	}
 }
@@ -329,8 +357,39 @@ func (s *Supervisor) forgetLocked(j *job) {
 		j.history = nil
 	}
 	s.agenda.Remove(s.ticket(j, timing.Forget))
+	s.agenda.Remove(s.ticket(j, timing.Receipt))
 	delete(s.jobs, j.view.ID)
 	if j.view.Token != "" {
 		delete(s.byToken, ownerToken{owner: j.owner, token: j.view.Token})
 	}
+	if j.reserved {
+		s.releaseReceiptLocked(j)
+	}
+}
+
+// releaseReceiptLocked gives the quota slot back. It is idempotent so that
+// expiry, cancel, and normal eviction cannot double-count.
+func (s *Supervisor) releaseReceiptLocked(j *job) {
+	if !j.reserved {
+		return
+	}
+	j.reserved = false
+	j.view.ReceiptUntil = 0
+	s.agenda.Remove(s.ticket(j, timing.Receipt))
+	s.receipts--
+	s.counters.ReceiptEnded++
+}
+
+// expireReceiptLocked ends a reservation when its window closes. The job is
+// then remembered until its ordinary retention ends, under normal eviction.
+func (s *Supervisor) expireReceiptLocked(j *job) {
+	if !j.reserved || !j.view.Status.Terminal() || j.cancel != nil {
+		return
+	}
+	s.releaseReceiptLocked(j)
+	if j.view.RetainUntil <= s.clock.Now() {
+		s.forgetLocked(j)
+		return
+	}
+	s.trimHistoryLocked()
 }

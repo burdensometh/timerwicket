@@ -93,6 +93,7 @@ func runJob(ctx context.Context, args []string, out, errs io.Writer) error {
 	channel := set.String("channel", string(policy.Standard), "standard, urgent, or background")
 	deadline := set.Int64("deadline", 0, "deadline budget in milliseconds")
 	token := set.String("token", "", "optional idempotency token")
+	receipt := set.Int64("receipt-ms", 0, "reserve the terminal reply for this many ms (requires -token)")
 	retry := set.Bool("retry", false, "permit one retry")
 	operation := set.String("operation", string(work.Wait), "wait, digest, check_file, or publish")
 	duration := set.Int64("work-ms", 0, "work delay in milliseconds")
@@ -107,7 +108,8 @@ func runJob(ctx context.Context, args []string, out, errs io.Writer) error {
 		return errors.New("client timeout is out of range")
 	}
 	request := dispatch.Request{
-		Token: *token, Channel: policy.Channel(*channel), DeadlineMS: *deadline, Retry: *retry,
+		Token: *token, Channel: policy.Channel(*channel), DeadlineMS: *deadline,
+		Retry: *retry, ReceiptMS: *receipt,
 		Work: work.Spec{
 			Operation: work.Operation(*operation), WorkMS: *duration,
 			Iterations: *iterations, Input: *input, FailFirst: *failFirst,
