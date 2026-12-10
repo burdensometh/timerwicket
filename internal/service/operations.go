@@ -195,6 +195,33 @@ func (s *session) executeControl(request Request) (any, error) {
 			return nil, err
 		}
 		return supervisor.Ledger(args)
+	case "ledger_open", "ledger_view", "ledger_snapshot":
+		var args dispatch.LedgerFilter
+		if err := request.Decode(&args); err != nil {
+			return nil, err
+		}
+		return supervisor.OpenLedger(args)
+	case "ledger_resume", "ledger_page":
+		var args dispatch.LedgerFilter
+		if err := request.Decode(&args); err != nil {
+			return nil, err
+		}
+		return supervisor.Ledger(args)
+	case "ledger_close", "ledger_release", "ledger_forget_view":
+		var args dispatch.LedgerFilter
+		if err := request.Decode(&args); err != nil {
+			return nil, err
+		}
+		closed, err := supervisor.CloseLedger(args.Session)
+		return struct {
+			Closed  bool   `json:"closed"`
+			Session string `json:"session"`
+		}{Closed: closed, Session: args.Session}, err
+	case "ledger_views", "ledger_sessions":
+		if err := request.Decode(&struct{}{}); err != nil {
+			return nil, err
+		}
+		return supervisor.LedgerViews(), nil
 	case "inspect_job":
 		var args JobRequest
 		if err := request.Decode(&args); err != nil {

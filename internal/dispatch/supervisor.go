@@ -33,6 +33,7 @@ type Supervisor struct {
 	queues       map[policy.Lane]*list.List
 	byLane       map[policy.Lane]int
 	history      *list.List
+	ledger       *LedgerStore
 	active       int
 	pendingRetry int
 	running      int
@@ -54,6 +55,7 @@ func New(clock *timing.Clock, config policy.Config, workdir string, events *obse
 		jobs: make(map[uint64]*job), byToken: make(map[ownerToken]*job),
 		perOwner: make(map[string]int), queues: make(map[policy.Lane]*list.List),
 		byLane: make(map[policy.Lane]int), history: list.New(),
+		ledger:   NewLedgerStore(clock),
 		counters: Counters{Terminal: make(map[Status]uint64)},
 	}
 	for _, lane := range policy.Lanes() {

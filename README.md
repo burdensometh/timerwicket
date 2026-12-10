@@ -51,7 +51,8 @@ Pass `gate` and `gate_phase` with a work request to use an operator-controlled g
 | `set_wall`, `clock_history` | Set a signed `offset_ms` with a reason, or page retained clock epochs. The host clock is untouched. |
 | `transition` | One object with `policy` (same as apply) and `wall` (offset, `expected_epoch`, and reason). |
 | `overview`, `jobs`, `inspect_job` | Scheduler counters or individual receipts across client identities. |
-| `deadline_ledger` | Active jobs ordered by deadline. Supports channel, lane, state, horizon, and an optional live page cursor. |
+| `deadline_ledger` | Active jobs ordered by deadline. Supports channel, lane, state, horizon, and a page cursor. A first request opens a frozen review session; continuing with the returned session cursor reads the same first-page account. `"live":true` or a bare cursor keeps the legacy live view. |
+| `ledger_open`, `ledger_close`, `ledger_views` | Explicitly open a frozen ledger observation (same arguments as `deadline_ledger`), release one handle, or list retained observations and the finite retention budget. Aliases: `ledger_view`/`ledger_snapshot`, `ledger_release`/`ledger_forget_view`, `ledger_sessions`. |
 | `events`, `watch_events` | Bounded event pages with an `after` cursor, optional filters, and optional `wait_ms` for watch. |
 | `sample`, `samples`, `compare_samples` | Live Linux process data, retained observations, and exact counter deltas using sequence endpoints. |
 | `latencies`, `connections` | Fixed bucket elapsed-time distributions and current connection pressure. |
@@ -64,4 +65,30 @@ Pass `gate` and `gate_phase` with a work request to use an operator-controlled g
 /tmp/timerwicket exercise -socket "$run/data" -clients 2 -jobs 30 -window 3
 ```
 
-The observation ring can report an overwritten cursor. A ledger page is a live view. A capture window returns both process sample endpoints and any event retention gap. Linux kernel counts and timing are separate from application observations and display timestamps.
+The observation ring can report an overwritten cursor. A bare ledger cursor is a live view; a session-backed ledger read is a frozen account (see below). A capture window returns both process sample endpoints and any event retention gap. Linux kernel counts and timing are separate from application observations and display timestamps.
+
+### Stable ledger review sessions
+
+An operator paging the backlog over several pages can lose the thread when canceling a job, a worker claiming one, or a policy update rerouting queued work changes the live ordering between pages. `deadline_ledger` therefore supports a retained review session that freezes the complete filtered account at the first page.
+
+Open a session with a first request that has no cursor and no handle:
+
+```json
+{"id":1,"op":"deadline_ledger","args":{"limit":2}}
+```
+
+The page carries a `session` descriptor (`id`, frozen `reading`, `policy_generation`, `filter`, `total`, retention budget) and a `next` cursor whose `session` field names the observation. Every row is an independent value copy of the account at opening time, including `remaining_ns` (the margin then), `owner`, `channel`, `booked_lane`, `current_route` and `accepted_generation` (attribution), and `capacity` (the blocking reason: `paused`, `global_capacity`, `lane_capacity`, `eligible`, `backoff`, or `in_flight`). Continue with the returned handle and cursor:
+
+```json
+{"id":2,"op":"deadline_ledger","args":{"session":"lv-1","after":{"deadline_tick_ns":123,"job":7,"session":"lv-1"},"limit":2}}
+```
+
+All pages of one session return the same frozen reading and generation, deliver each row exactly once in opening order, and never mutate an already delivered page. Re-requesting the first page with `session` and no `after` returns the identical page. A new request without a handle opens a fresh session reflecting the newest state; a bare `after` cursor (no session) or `"live": true` preserves the original fully-live keyset behavior.
+
+Continuation failures are explicit machine-readable codes:
+
+- `ledger_filter_mismatch`: the continuation changes `lane`, `channel`, `state`, or `within_ms` relative to the opening filter. Page `limit` and cursor position may differ.
+- `ledger_observation_expired`: the handle was released with `ledger_close`, evicted by the bounded LRU retention set, or aged out. The caller must open a new view.
+- `ledger_cursor_invalid`: the cursor key is not a row of that frozen observation.
+
+Retention is finite: at most 32 concurrent observations, LRU-evicted oldest first, with a 15 minute TTL. Each observation stores only the active-job set (admission caps active jobs at 8192) as value copies; page reads do not take the scheduler lock, so retention bookkeeping never blocks dispatch. `ledger_views` reports the current count and budget. The `timerwicket ledger` command walks one stable session by default and prints the session descriptor together with the aggregated summary; `-live` restores the legacy drifting cursor walk.
